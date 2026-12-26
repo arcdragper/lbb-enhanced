@@ -5,6 +5,7 @@ import {
   Flame,
   Gauge,
   HardDrive,
+  Link2,
   Pause,
   Play,
   Radio,
@@ -14,6 +15,7 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
+import { JobsPanel } from './components/JobsPanel';
 import { LaserBedCanvas } from './components/LaserBedCanvas';
 import { ProtocolInspector } from './components/ProtocolInspector';
 import { RttSparkline } from './components/RttSparkline';
@@ -35,6 +37,7 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<Tab>('overview');
   const [tubeRatedHours, setTubeRatedHours] = useState<number>(2000);
   const [probeBusy, setProbeBusy] = useState(false);
+  const [selectedJobId, setSelectedJobId] = useState<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -128,6 +131,22 @@ export default function App() {
       : 0;
 
   const connStatus = snapshot?.connection_status ?? 'connecting';
+  const statusPillLabel =
+    connStatus === 'connected'
+      ? 'LASER ONLINE'
+      : connStatus === 'paused'
+        ? 'PAUSED'
+        : snapshot?.bridge_reachable && !snapshot?.laser_up
+          ? 'LASER OFF · BRIDGE OK'
+          : connStatus.toUpperCase();
+
+  const displayedJob =
+    snapshot?.active_job ??
+    snapshot?.recent_jobs.find((j) => j.id === selectedJobId) ??
+    snapshot?.recent_jobs[0] ??
+    null;
+
+  const isPassthrough = snapshot?.safety_mode === 'proxy-passthrough';
 
   return (
     <div className="min-h-screen bg-[#090c10] text-slate-100">
@@ -139,17 +158,29 @@ export default function App() {
               <Flame className="h-5 w-5" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-base font-bold tracking-tight text-white">lbb-enhanced</h1>
-                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-mono-tabular text-[11px] font-semibold text-emerald-300">
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono-tabular text-[11px] font-semibold ${
+                    isPassthrough
+                      ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
+                      : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                  }`}
+                >
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  READ-ONLY SAFE
+                  {isPassthrough ? 'PROXY PASSTHROUGH' : 'READ-ONLY SAFE'}
                 </span>
+                {snapshot?.lightburn_client_active && (
+                  <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 font-mono-tabular text-[11px] font-semibold text-amber-200 animate-pulse">
+                    <Link2 className="h-3.5 w-3.5" />
+                    LIGHTBURN ACTIVE ({snapshot.lightburn_client_peer})
+                  </span>
+                )}
               </div>
               <p className="font-mono-tabular text-xs text-slate-400">
                 Bridge {snapshot?.bridge_target ?? '…'}
                 {snapshot?.bridge_version ? ` (v${snapshot.bridge_version})` : ''} ·{' '}
-                {laser?.mainboard_version ?? 'Detecting Ruida…'}
+                {laser?.mainboard_version ?? 'Waiting for Ruida…'}
                 {laser?.card_id_hex ? ` [${laser.card_id_hex}]` : ''}
               </p>
             </div>
@@ -161,30 +192,30 @@ export default function App() {
               className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 font-mono-tabular text-xs ${
                 connStatus === 'connected'
                   ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                  : connStatus === 'paused'
+                  : connStatus === 'paused' || (snapshot?.bridge_reachable && !snapshot?.laser_up)
                     ? 'border-amber-500/30 bg-amber-500/10 text-amber-300'
                     : connStatus === 'error'
                       ? 'border-rose-500/30 bg-rose-500/10 text-rose-300'
                       : 'border-slate-700 bg-slate-800/80 text-slate-300'
               }`}
             >
-              {wsConnected && connStatus !== 'error' ? (
+              {wsConnected && (connStatus !== 'error' || snapshot?.bridge_reachable) ? (
                 <Wifi className="h-3.5 w-3.5" />
               ) : (
                 <WifiOff className="h-3.5 w-3.5" />
               )}
-              {connStatus.toUpperCase()}
+              {statusPillLabel}
             </span>
 
             <select
               aria-label="Poll interval"
-              value={snapshot?.poll_interval_ms ?? 1500}
+              value={snapshot?.poll_interval_ms ?? 2000}
               onChange={(e) => updateInterval(Number(e.target.value))}
               className="rounded-md border border-slate-700 bg-[#0f1520] px-2 py-1.5 font-mono-tabular text-xs text-slate-200 focus:border-amber-400 focus:outline-none"
             >
               <option value={500}>500 ms</option>
               <option value={1500}>1.5 s</option>
-              <option value={3000}>3.0 s</option>
+              <option value={2000}>2.0 s</option>
               <option value={5000}>5.0 s</option>
             </select>
 
@@ -253,7 +284,8 @@ export default function App() {
           </div>
 
           <div className="hidden font-mono-tabular text-[11px] text-slate-500 sm:block">
-            Polls: {snapshot?.poll_count ?? 0} · Updated: {formatTimeShort(snapshot?.last_updated)}
+            Polls: {snapshot?.poll_count ?? 0} · Jobs DPI: {snapshot?.dpi_jobs_completed ?? 0} ·
+            Updated: {formatTimeShort(snapshot?.last_updated)}
           </div>
         </div>
       </header>
@@ -261,14 +293,25 @@ export default function App() {
       {/* Main Content */}
       <main className="mx-auto max-w-7xl px-4 py-5">
         {snapshot?.last_error && (
-          <div className="mb-4 rounded-lg border border-rose-500/40 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-200">
-            <strong>Bridge warning:</strong> {snapshot.last_error}
+          <div
+            className={`mb-4 rounded-lg border px-4 py-2.5 text-xs ${
+              snapshot.bridge_reachable && !snapshot.laser_up
+                ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
+                : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+            }`}
+          >
+            <strong>
+              {snapshot.bridge_reachable && !snapshot.laser_up
+                ? 'Laser controller powered off (bridge reachable):'
+                : 'Bridge warning:'}
+            </strong>{' '}
+            {snapshot.last_error}
           </div>
         )}
 
         {activeTab === 'overview' ? (
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-            {/* Left 8 cols: Live Laser Bed + Recent Events */}
+            {/* Left 8 cols: Live Laser Bed + Intercepted Jobs + Recent Events */}
             <div className="space-y-4 lg:col-span-8">
               <LaserBedCanvas
                 laser={
@@ -294,6 +337,15 @@ export default function App() {
                   }
                 }
                 trail={snapshot?.head_trail ?? []}
+                jobPreview={displayedJob}
+              />
+
+              <JobsPanel
+                activeJob={snapshot?.active_job ?? null}
+                recentJobs={snapshot?.recent_jobs ?? []}
+                selectedJobId={selectedJobId}
+                onSelectJob={setSelectedJobId}
+                proxyListen={snapshot?.proxy_listen ?? null}
               />
 
               {/* Compact Event Feed */}
@@ -374,9 +426,7 @@ export default function App() {
 
                 <div className="mt-2.5 flex justify-between font-mono-tabular text-xs text-slate-400">
                   <span>{formatDurationSecs(laser?.tube1_firing_time_s)}</span>
-                  <span>
-                    Duty: {dutyPct != null ? `${dutyPct.toFixed(1)}%` : '—'}
-                  </span>
+                  <span>Duty: {dutyPct != null ? `${dutyPct.toFixed(1)}%` : '—'}</span>
                 </div>
               </section>
 

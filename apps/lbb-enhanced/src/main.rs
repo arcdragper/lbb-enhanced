@@ -144,6 +144,12 @@ enum Commands {
         /// Optional VictoriaMetrics Prometheus import URL (e.g. http://.../api/v1/import/prometheus).
         #[arg(long, env = "LBB_VM_PUSH_URL")]
         vm_push_url: Option<String>,
+        /// Optional TCP address (e.g. 0.0.0.0:5005) to run transparent LightBurn Bridge proxy + passive .rd job DPI.
+        #[arg(long, env = "LBB_PROXY_LISTEN")]
+        proxy_listen: Option<SocketAddr>,
+        /// Safety mode for the optional TCP proxy (`read-only` default, or `passthrough` for live LightBurn jobs).
+        #[arg(long, env = "LBB_PROXY_MODE", value_enum, default_value_t = CliSafetyMode::ReadOnly)]
+        proxy_mode: CliSafetyMode,
     },
 
     /// Run the lbb-enhanced bridge server (defaults to read-only safety mode).
@@ -308,6 +314,8 @@ async fn main() -> Result<()> {
             paused,
             loki_url,
             vm_push_url,
+            proxy_listen,
+            proxy_mode,
         } => {
             let cfg = WebServerConfig {
                 web_listen_addr: web_addr,
@@ -319,6 +327,8 @@ async fn main() -> Result<()> {
                 start_paused: paused,
                 loki_push_url: loki_url,
                 vm_import_url: vm_push_url,
+                proxy_listen_addr: proxy_listen,
+                proxy_safety_mode: proxy_mode.into(),
             };
 
             let (shutdown_tx, shutdown_rx) = watch::channel(false);

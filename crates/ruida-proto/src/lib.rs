@@ -8,6 +8,7 @@
 //!   [`CommandSafety::WriteOrHazardous`].
 
 pub mod encoding;
+pub mod job_dpi;
 pub mod registers;
 pub mod safety;
 pub mod swizzle;
@@ -15,6 +16,10 @@ pub mod swizzle;
 use thiserror::Error;
 
 pub use encoding::{decode_i14, decode_i32, decode_u14, decode_u35, encode_u14, encode_u35};
+pub use job_dpi::{
+    JobDpiEvent, JobLayer, JobPreview, JobStatus, JobStreamParser, VectorSegment,
+    MAX_PREVIEW_SEGMENTS,
+};
 pub use registers::{
     parse_da01_reply, MachineStatusBits, ReadOnlyRegister, RegisterValue,
 };

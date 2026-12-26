@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use ruida_proto::CommandSafety;
+use ruida_proto::{CommandSafety, JobPreview};
 use serde::{Deserialize, Serialize};
 
 /// Discrete operational and transport events broadcast by [`crate::BridgeServer`].
@@ -42,5 +42,14 @@ pub enum BridgeEvent {
     },
     LaserTimeout {
         waited: Duration,
+    },
+    JobStarted {
+        job: JobPreview,
+    },
+    JobUpdated {
+        job: JobPreview,
+    },
+    JobFinished {
+        job: JobPreview,
     },
 }

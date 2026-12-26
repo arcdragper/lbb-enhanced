@@ -4,9 +4,11 @@
 pub mod client;
 pub mod config;
 pub mod events;
+pub mod proxy;
 pub mod server;
 
 pub use client::{BridgeProbeReport, QueryOutcome, ReadOnlyBridgeClient};
 pub use config::{BridgeConfig, SafetyMode};
 pub use events::BridgeEvent;
+pub use proxy::{ProxyConfig, SessionGate, TcpBridgeProxy};
 pub use server::BridgeServer;

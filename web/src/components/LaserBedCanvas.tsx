@@ -1,12 +1,16 @@
-import { Crosshair, Maximize2 } from 'lucide-react';
-import type { LaserTelemetry, TrailPoint } from '../types';
+import { useState } from 'react';
+import { Crosshair, Eye, EyeOff, Maximize2 } from 'lucide-react';
+import type { JobPreview, LaserTelemetry, TrailPoint } from '../types';
 
 interface LaserBedCanvasProps {
   laser: LaserTelemetry;
   trail: TrailPoint[];
+  jobPreview: JobPreview | null;
 }
 
-export function LaserBedCanvas({ laser, trail }: LaserBedCanvasProps) {
+export function LaserBedCanvas({ laser, trail, jobPreview }: LaserBedCanvasProps) {
+  const [showTravels, setShowTravels] = useState(true);
+
   const bedW = laser.bed_x_mm && laser.bed_x_mm > 0 ? laser.bed_x_mm : 900;
   const bedH = laser.bed_y_mm && laser.bed_y_mm > 0 ? laser.bed_y_mm : 600;
 
@@ -52,8 +56,14 @@ export function LaserBedCanvas({ laser, trail }: LaserBedCanvasProps) {
   const headColor = status?.job_running && !status.is_paused ? '#fb7185' : '#f59e0b';
 
   const trailPointsAttr = trail
-    .map((pt) => `${(padLeft + Math.max(0, Math.min(bedW, pt.x_mm))).toFixed(1)},${(padTop + Math.max(0, Math.min(bedH, pt.y_mm))).toFixed(1)}`)
+    .map(
+      (pt) =>
+        `${(padLeft + Math.max(0, Math.min(bedW, pt.x_mm))).toFixed(1)},${(padTop + Math.max(0, Math.min(bedH, pt.y_mm))).toFixed(1)}`
+    )
     .join(' ');
+
+  const bboxMin = jobPreview?.bbox_min_mm;
+  const bboxMax = jobPreview?.bbox_max_mm;
 
   return (
     <section className="rounded-xl border border-slate-800/90 bg-[#0d1117] p-4 shadow-lg shadow-black/30">
@@ -68,11 +78,22 @@ export function LaserBedCanvas({ laser, trail }: LaserBedCanvasProps) {
             </h2>
             <p className="font-mono-tabular text-xs text-slate-400">
               {bedW.toFixed(0)} × {bedH.toFixed(0)} mm · Ruida Absolute Coordinates
+              {jobPreview ? ` · Overlay: ${jobPreview.name}` : ''}
             </p>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {jobPreview && (
+            <button
+              onClick={() => setShowTravels((v) => !v)}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-1 font-mono-tabular text-[11px] text-slate-300 hover:border-slate-600"
+              title="Toggle rapid travel lines on vector overlay"
+            >
+              {showTravels ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+              Travels
+            </button>
+          )}
           <span
             className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 font-mono-tabular text-xs font-semibold tracking-wider ${stateClasses}`}
           >
@@ -110,7 +131,6 @@ export function LaserBedCanvas({ laser, trail }: LaserBedCanvasProps) {
             </radialGradient>
           </defs>
 
-          {/* Outer ruler background */}
           <rect x="0" y="0" width={vbW} height={vbH} fill="#070a0f" />
 
           {/* Bed surface */}
@@ -184,6 +204,43 @@ export function LaserBedCanvas({ laser, trail }: LaserBedCanvasProps) {
             );
           })}
 
+          {/* Decoded .rd Job Toolpath Overlay */}
+          {jobPreview && (
+            <g>
+              {bboxMin && bboxMax && (
+                <rect
+                  x={padLeft + Math.max(0, bboxMin[0])}
+                  y={padTop + Math.max(0, bboxMin[1])}
+                  width={Math.max(0, bboxMax[0] - bboxMin[0])}
+                  height={Math.max(0, bboxMax[1] - bboxMin[1])}
+                  fill="#f59e0b"
+                  fillOpacity="0.04"
+                  stroke="#f59e0b"
+                  strokeOpacity="0.45"
+                  strokeWidth="1.5"
+                  strokeDasharray="8 5"
+                />
+              )}
+              {jobPreview.segments.map((seg, i) => {
+                if (!seg.cut && !showTravels) return null;
+                return (
+                  <line
+                    key={i}
+                    x1={padLeft + seg.x1}
+                    y1={padTop + seg.y1}
+                    x2={padLeft + seg.x2}
+                    y2={padTop + seg.y2}
+                    stroke={seg.cut ? seg.color : '#38bdf8'}
+                    strokeOpacity={seg.cut ? 0.92 : 0.35}
+                    strokeWidth={seg.cut ? 2.2 : 1.1}
+                    strokeDasharray={seg.cut ? undefined : '4 4'}
+                    strokeLinecap="round"
+                  />
+                );
+              })}
+            </g>
+          )}
+
           {/* Recent head trail */}
           {trail.length > 1 && (
             <polyline
@@ -220,10 +277,7 @@ export function LaserBedCanvas({ laser, trail }: LaserBedCanvasProps) {
                 strokeWidth="1.5"
                 strokeDasharray="6 6"
               />
-
-              {/* Soft glow */}
               <circle cx={padLeft + posX} cy={padTop + posY} r="32" fill="url(#headGlow)" />
-              {/* Animated outer pulse */}
               <circle
                 cx={padLeft + posX}
                 cy={padTop + posY}
@@ -233,7 +287,6 @@ export function LaserBedCanvas({ laser, trail }: LaserBedCanvasProps) {
                 strokeWidth="2"
                 className="head-pulse"
               />
-              {/* Precision reticle */}
               <circle
                 cx={padLeft + posX}
                 cy={padTop + posY}

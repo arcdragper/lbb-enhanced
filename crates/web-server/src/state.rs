@@ -2,11 +2,12 @@
 
 use std::collections::VecDeque;
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::Duration;
 
-use bridge_core::{BridgeProbeReport, QueryOutcome};
+use bridge_core::{BridgeProbeReport, QueryOutcome, SessionGate};
 use chrono::{DateTime, Utc};
-use ruida_proto::{MachineStatusBits, ReadOnlyRegister, RegisterValue};
+use ruida_proto::{JobPreview, JobStatus, MachineStatusBits, ReadOnlyRegister, RegisterValue};
 use serde::{Deserialize, Serialize};
 use telemetry::{LaserMetricSample, LokiEvent, TelemetryPusher};
 use tokio::sync::{broadcast, Notify, RwLock};
@@ -14,6 +15,7 @@ use tokio::sync::{broadcast, Notify, RwLock};
 pub const MAX_RTT_SAMPLES: usize = 120;
 pub const MAX_TRAIL_POINTS: usize = 80;
 pub const MAX_EVENTS: usize = 80;
+pub const MAX_RECENT_JOBS: usize = 20;
 
 pub struct AppState {
     pub bridge_target: SocketAddr,
@@ -24,6 +26,7 @@ pub struct AppState {
     pub ws_tx: broadcast::Sender<WsMessage>,
     pub refresh_notify: Notify,
     pub pusher: TelemetryPusher,
+    pub gate: Arc<SessionGate>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -121,6 +124,9 @@ impl Default for LaserTelemetry {
 pub struct TelemetrySnapshot {
     pub safety_mode: String,
     pub bridge_target: String,
+    pub proxy_listen: Option<String>,
+    pub lightburn_client_active: bool,
+    pub lightburn_client_peer: Option<String>,
     pub bridge_version: Option<String>,
     pub bridge_reachable: bool,
     pub laser_up: bool,
@@ -131,9 +137,15 @@ pub struct TelemetrySnapshot {
     pub poll_interval_ms: u64,
     pub poll_count: u64,
     pub poll_errors: u64,
+    pub dpi_jobs_completed: u64,
+    pub dpi_jobs_aborted: u64,
+    pub dpi_bytes_total: u64,
+    pub dpi_cut_distance_mm_total: f64,
     pub last_updated: Option<DateTime<Utc>>,
     pub last_probe: Option<BridgeProbeReport>,
     pub laser: LaserTelemetry,
+    pub active_job: Option<JobPreview>,
+    pub recent_jobs: VecDeque<JobPreview>,
     pub registers: Vec<RegisterRow>,
     pub rtt_history: VecDeque<RttSample>,
     pub head_trail: VecDeque<TrailPoint>,
@@ -150,6 +162,9 @@ impl TelemetrySnapshot {
         let mut s = Self {
             safety_mode: "read-only".to_string(),
             bridge_target: bridge_target.to_string(),
+            proxy_listen: None,
+            lightburn_client_active: false,
+            lightburn_client_peer: None,
             bridge_version: None,
             bridge_reachable: false,
             laser_up: false,
@@ -164,9 +179,15 @@ impl TelemetrySnapshot {
             poll_interval_ms,
             poll_count: 0,
             poll_errors: 0,
+            dpi_jobs_completed: 0,
+            dpi_jobs_aborted: 0,
+            dpi_bytes_total: 0,
+            dpi_cut_distance_mm_total: 0.0,
             last_updated: None,
             last_probe: None,
             laser: LaserTelemetry::default(),
+            active_job: None,
+            recent_jobs: VecDeque::with_capacity(MAX_RECENT_JOBS),
             registers: Vec::new(),
             rtt_history: VecDeque::with_capacity(MAX_RTT_SAMPLES),
             head_trail: VecDeque::with_capacity(MAX_TRAIL_POINTS),
@@ -179,6 +200,21 @@ impl TelemetrySnapshot {
             ),
         );
         s
+    }
+
+    pub fn record_finished_job(&mut self, job: JobPreview) {
+        self.active_job = None;
+        match job.status {
+            JobStatus::Completed => self.dpi_jobs_completed += 1,
+            JobStatus::Aborted => self.dpi_jobs_aborted += 1,
+            JobStatus::Uploading => {}
+        }
+        self.dpi_bytes_total += job.bytes_transferred;
+        self.dpi_cut_distance_mm_total += job.cut_distance_mm;
+        if self.recent_jobs.len() >= MAX_RECENT_JOBS {
+            self.recent_jobs.pop_back();
+        }
+        self.recent_jobs.push_front(job);
     }
 
     pub fn push_event(&mut self, level: &str, message: impl Into<String>) {
@@ -403,9 +439,14 @@ impl TelemetrySnapshot {
             ruida_magic_hex: self.ruida_magic_hex.clone(),
             bridge_reachable: self.bridge_reachable,
             laser_up: self.laser_up,
+            client_active: self.lightburn_client_active,
             polling_paused: self.polling_paused,
             polls_total: self.poll_count,
             poll_errors_total: self.poll_errors,
+            dpi_jobs_completed: self.dpi_jobs_completed,
+            dpi_jobs_aborted: self.dpi_jobs_aborted,
+            dpi_bytes_total: self.dpi_bytes_total,
+            dpi_cut_distance_m_total: self.dpi_cut_distance_mm_total / 1000.0,
             avg_rtt_ms: latest_rtt.map(|r| r.avg_rtt_ms),
             max_rtt_ms: latest_rtt.map(|r| r.max_rtt_ms),
             controller: self

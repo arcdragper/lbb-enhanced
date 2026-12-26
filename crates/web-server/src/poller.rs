@@ -81,6 +81,11 @@ async fn do_poll_once(
     codec: &SwizzleCodec,
     full_refresh: bool,
 ) -> bool {
+    // Yield immediately whenever a LightBurn Desktop client owns the proxy/bridge session.
+    let Some(_poller_guard) = state.gate.try_acquire_poller() else {
+        debug!("skipping read-only poll tick while LightBurn Desktop client is active");
+        return true;
+    };
     // Run a zero-laser 'P' probe on initial connect or whenever the laser was previously offline
     // so `lbb_bridge_reachable` stays accurate even when the laser cutter is switched off.
     let need_probe = {

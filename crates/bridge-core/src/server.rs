@@ -7,6 +7,7 @@
 //! - Structured [`BridgeEvent`] broadcast channel for telemetry and live UI.
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -15,23 +16,41 @@ use lbb_proto::{
     read_frame, should_forward_reply_to_tcp, write_frame, BridgeFrame, BridgeProtoError,
     BridgeVersion, FrameType,
 };
-use ruida_proto::{classify_unswizzled_command, CommandSafety, SwizzleCodec};
+use ruida_proto::{classify_unswizzled_command, CommandSafety, JobStreamParser, SwizzleCodec};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio::sync::{broadcast, watch};
 use tracing::{debug, info, warn};
 
 use crate::config::{BridgeConfig, SafetyMode};
 use crate::events::BridgeEvent;
+use crate::proxy::{emit_dpi_event, SessionGate};
 
 pub struct BridgeServer {
     config: BridgeConfig,
     events_tx: broadcast::Sender<BridgeEvent>,
+    gate: Arc<SessionGate>,
 }
 
 impl BridgeServer {
     pub fn new(config: BridgeConfig) -> Self {
         let (events_tx, _) = broadcast::channel(256);
-        Self { config, events_tx }
+        Self {
+            config,
+            events_tx,
+            gate: SessionGate::new(),
+        }
+    }
+
+    pub fn with_shared(
+        config: BridgeConfig,
+        events_tx: broadcast::Sender<BridgeEvent>,
+        gate: Arc<SessionGate>,
+    ) -> Self {
+        Self {
+            config,
+            events_tx,
+            gate,
+        }
     }
 
     pub fn subscribe_events(&self) -> broadcast::Receiver<BridgeEvent> {
@@ -63,6 +82,10 @@ impl BridgeServer {
         );
 
         loop {
+            if *shutdown_rx.borrow() {
+                info!("bridge server shutting down");
+                break;
+            }
             tokio::select! {
                 _ = shutdown_rx.changed() => {
                     if *shutdown_rx.borrow() {
@@ -98,9 +121,11 @@ impl BridgeServer {
         shutdown_rx: &mut watch::Receiver<bool>,
     ) -> Result<String> {
         let _ = tcp.set_nodelay(true);
+        let _gate_guard = self.gate.acquire_client().await;
         info!(%peer, safety_mode = ?self.config.safety_mode, "accepted bridge client");
 
         let codec = SwizzleCodec::new(self.config.ruida_magic);
+        let mut dpi = JobStreamParser::new();
 
         // Lazily bind UDP sockets only if/when an `'L'` laser frame arrives so `'P'` probes
         // never touch UDP `:40200` or the laser!
@@ -131,8 +156,18 @@ impl BridgeServer {
                 frame_res = read_frame(&mut tcp), if got_ack => {
                     let frame = match frame_res {
                         Ok(f) => f,
-                        Err(BridgeProtoError::Eof) => return Ok("client closed".to_string()),
-                        Err(e) => return Err(e.into()),
+                        Err(BridgeProtoError::Eof) => {
+                            for evt in dpi.finish_session(false) {
+                                emit_dpi_event(&self.events_tx, evt);
+                            }
+                            return Ok("client closed".to_string());
+                        }
+                        Err(e) => {
+                            for evt in dpi.finish_session(true) {
+                                emit_dpi_event(&self.events_tx, evt);
+                            }
+                            return Err(e.into());
+                        }
                     };
 
                     match frame.frame_type {
@@ -147,13 +182,12 @@ impl BridgeServer {
                         }
                         FrameType::Laser => {
                             // Inspect/classify payload before sending to UDP!
-                            let (safety, first_byte) = match codec.decode_udp_packet(&frame.payload) {
-                                Ok(unswizzled) => (
-                                    classify_unswizzled_command(&unswizzled),
-                                    unswizzled.first().copied(),
-                                ),
-                                Err(_) => (CommandSafety::WriteOrHazardous, None),
-                            };
+                            let decoded_opt = codec.decode_udp_packet(&frame.payload).ok();
+                            let first_byte = decoded_opt.as_ref().and_then(|d| d.first().copied());
+                            let safety = decoded_opt
+                                .as_deref()
+                                .map(classify_unswizzled_command)
+                                .unwrap_or(CommandSafety::WriteOrHazardous);
 
                             if self.config.safety_mode == SafetyMode::ReadOnly
                                 && safety != CommandSafety::ReadOnly
@@ -171,6 +205,9 @@ impl BridgeServer {
                                     safety,
                                     first_unswizzled_byte: first_byte,
                                 });
+                                for evt in dpi.finish_session(true) {
+                                    emit_dpi_event(&self.events_tx, evt);
+                                }
                                 return Ok("blocked non-read-only command in ReadOnly mode".to_string());
                             }
 
@@ -201,6 +238,12 @@ impl BridgeServer {
                                 payload_len: last_tx_len,
                                 safety,
                             });
+
+                            if let Some(unswizzled) = decoded_opt {
+                                for evt in dpi.feed_unswizzled(&unswizzled) {
+                                    emit_dpi_event(&self.events_tx, evt);
+                                }
+                            }
                         }
                         FrameType::Unknown(b) => {
                             warn!(%peer, frame_type = format_args!("0x{b:02X}"), "unhandled bridge frame type");

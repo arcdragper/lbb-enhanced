@@ -37,6 +37,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/metrics", get(metrics_handler))
         .route("/api/health", get(api_health))
         .route("/api/snapshot", get(api_snapshot))
+        .route("/api/jobs", get(api_jobs))
         .route("/api/probe", get(api_probe))
         .route("/api/polling/pause", post(api_polling_pause))
         .route("/api/polling/resume", post(api_polling_resume))
@@ -68,6 +69,14 @@ async fn api_health() -> Json<HealthResponse> {
 async fn api_snapshot(State(state): State<Arc<AppState>>) -> Json<TelemetrySnapshot> {
     let snap = state.snapshot.read().await.clone();
     Json(snap)
+}
+
+async fn api_jobs(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    let snap = state.snapshot.read().await;
+    Json(serde_json::json!({
+        "active_job": snap.active_job,
+        "recent_jobs": snap.recent_jobs,
+    }))
 }
 
 async fn api_probe(State(state): State<Arc<AppState>>) -> Response {

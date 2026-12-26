@@ -45,6 +45,45 @@ export interface RegisterRow {
   updated_at: string;
 }
 
+export interface VectorSegment {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  cut: boolean;
+  layer: number;
+  color: string;
+}
+
+export interface JobLayer {
+  index: number;
+  color: string;
+  speed_mm_s: number | null;
+  min_power_pct: number | null;
+  max_power_pct: number | null;
+  air_assist: boolean | null;
+}
+
+export type JobStatus = 'uploading' | 'completed' | 'aborted';
+
+export interface JobPreview {
+  id: number;
+  name: string;
+  status: JobStatus;
+  bytes_transferred: number;
+  packet_count: number;
+  command_count: number;
+  cut_segment_count: number;
+  travel_segment_count: number;
+  cut_distance_mm: number;
+  travel_distance_mm: number;
+  bbox_min_mm: [number, number] | null;
+  bbox_max_mm: [number, number] | null;
+  layers: JobLayer[];
+  segments: VectorSegment[];
+  segments_truncated: boolean;
+}
+
 export interface LaserTelemetry {
   mainboard_version: string | null;
   card_id_hex: string | null;
@@ -69,16 +108,28 @@ export interface LaserTelemetry {
 export interface TelemetrySnapshot {
   safety_mode: string;
   bridge_target: string;
+  proxy_listen: string | null;
+  lightburn_client_active: boolean;
+  lightburn_client_peer: string | null;
   bridge_version: string | null;
+  bridge_reachable: boolean;
+  laser_up: boolean;
   ruida_magic_hex: string;
   connection_status: ConnectionStatus;
   last_error: string | null;
   polling_paused: boolean;
   poll_interval_ms: number;
   poll_count: number;
+  poll_errors: number;
+  dpi_jobs_completed: number;
+  dpi_jobs_aborted: number;
+  dpi_bytes_total: number;
+  dpi_cut_distance_mm_total: number;
   last_updated: string | null;
   last_probe: BridgeProbeReport | null;
   laser: LaserTelemetry;
+  active_job: JobPreview | null;
+  recent_jobs: JobPreview[];
   registers: RegisterRow[];
   rtt_history: RttSample[];
   head_trail: TrailPoint[];

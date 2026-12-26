@@ -12,13 +12,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use bridge_core::{BridgeEvent, ProxyConfig, SafetyMode, SessionGate, TcpBridgeProxy};
 use lbb_proto::DEFAULT_BRIDGE_PORT;
 use ruida_proto::DEFAULT_MAGIC;
 use serde::{Deserialize, Serialize};
 use telemetry::{PushConfig, TelemetryPusher};
 use tokio::net::TcpListener;
 use tokio::sync::{broadcast, watch, Notify, RwLock};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::poller::run_read_only_poller;
 use crate::routes::build_router;
@@ -44,6 +45,11 @@ pub struct WebServerConfig {
     pub loki_push_url: Option<String>,
     /// Optional VictoriaMetrics import endpoint (`http://.../api/v1/import/prometheus`).
     pub vm_import_url: Option<String>,
+    /// Optional local TCP address (e.g. `0.0.0.0:5005`) to run the transparent LightBurn Bridge
+    /// TCP proxy with passive `.rd` job DPI and automatic idle-poller yielding.
+    pub proxy_listen_addr: Option<SocketAddr>,
+    /// Safety mode for the optional TCP proxy (`ReadOnly` by default).
+    pub proxy_safety_mode: SafetyMode,
 }
 
 impl Default for WebServerConfig {
@@ -58,6 +64,8 @@ impl Default for WebServerConfig {
             start_paused: false,
             loki_push_url: None,
             vm_import_url: None,
+            proxy_listen_addr: None,
+            proxy_safety_mode: SafetyMode::ReadOnly,
         }
     }
 }
@@ -69,12 +77,22 @@ pub async fn run_web_server(
     bound_tx: Option<tokio::sync::oneshot::Sender<SocketAddr>>,
 ) -> Result<()> {
     let (ws_tx, _) = broadcast::channel::<WsMessage>(128);
-    let initial = TelemetrySnapshot::new(
+    let gate = SessionGate::new();
+    let mut initial = TelemetrySnapshot::new(
         cfg.bridge_target,
         cfg.ruida_magic,
         cfg.poll_interval_ms,
         cfg.start_paused,
     );
+    initial.proxy_listen = cfg.proxy_listen_addr.map(|a| a.to_string());
+    initial.safety_mode = if cfg.proxy_listen_addr.is_some() {
+        match cfg.proxy_safety_mode {
+            SafetyMode::ReadOnly => "read-only".to_string(),
+            SafetyMode::Passthrough => "proxy-passthrough".to_string(),
+        }
+    } else {
+        "read-only".to_string()
+    };
 
     let pusher = TelemetryPusher::new(PushConfig {
         loki_push_url: cfg.loki_push_url.clone(),
@@ -90,9 +108,38 @@ pub async fn run_web_server(
         ws_tx,
         refresh_notify: Notify::new(),
         pusher,
+        gate: Arc::clone(&gate),
     });
 
-    // Spawn the strictly read-only poller background task.
+    // Optional transparent TCP :5005 proxy with passive .rd job DPI & shared SessionGate.
+    let mut proxy_handle = None;
+    let mut dpi_consumer_handle = None;
+    if let Some(proxy_addr) = cfg.proxy_listen_addr {
+        let (bridge_tx, bridge_rx) = broadcast::channel::<BridgeEvent>(256);
+        let proxy = TcpBridgeProxy::new(
+            ProxyConfig {
+                listen_addr: proxy_addr,
+                upstream_bridge: cfg.bridge_target,
+                ruida_magic: cfg.ruida_magic,
+                safety_mode: cfg.proxy_safety_mode,
+                connect_timeout: Duration::from_millis(cfg.io_timeout_ms),
+            },
+            bridge_tx,
+            Arc::clone(&gate),
+        );
+        let proxy_shutdown = shutdown_rx.clone();
+        proxy_handle = Some(tokio::spawn(async move {
+            if let Err(e) = proxy.run(proxy_shutdown, None).await {
+                warn!(error = %e, "TCP bridge proxy exited with error");
+            }
+        }));
+        let consumer_state = Arc::clone(&state);
+        dpi_consumer_handle = Some(tokio::spawn(async move {
+            consume_bridge_events(consumer_state, bridge_rx).await;
+        }));
+    }
+
+    // Spawn the strictly read-only poller background task (automatically yields via SessionGate).
     let poller_state = Arc::clone(&state);
     let poller_shutdown = shutdown_rx.clone();
     let poller_handle = tokio::spawn(async move {
@@ -112,9 +159,11 @@ pub async fn run_web_server(
         url = %format!("http://{local_addr}/"),
         metrics_url = %format!("http://{local_addr}/metrics"),
         bridge = %cfg.bridge_target,
+        proxy_listen = ?cfg.proxy_listen_addr,
+        proxy_safety = ?cfg.proxy_safety_mode,
         poll_interval_ms = cfg.poll_interval_ms,
         start_paused = cfg.start_paused,
-        "lbb-enhanced Web UI & Prometheus /metrics listening (strictly READ-ONLY mode)"
+        "lbb-enhanced Web UI & Prometheus /metrics listening"
     );
 
     axum::serve(listener, app)
@@ -125,5 +174,120 @@ pub async fn run_web_server(
         .context("axum web server error")?;
 
     let _ = poller_handle.await;
+    if let Some(h) = proxy_handle {
+        let _ = h.await;
+    }
+    if let Some(h) = dpi_consumer_handle {
+        h.abort();
+    }
     Ok(())
+}
+
+async fn consume_bridge_events(
+    state: Arc<AppState>,
+    mut rx: broadcast::Receiver<BridgeEvent>,
+) {
+    while let Ok(evt) = rx.recv().await {
+        let (snap_clone, loki_evt) = {
+            let mut snap = state.snapshot.write().await;
+            let mut le = None;
+            match evt {
+                BridgeEvent::ClientConnected { peer } => {
+                    snap.lightburn_client_active = true;
+                    snap.lightburn_client_peer = Some(peer.to_string());
+                    let msg = format!("LightBurn client connected ({peer}) — idle polling yielded");
+                    snap.push_event("info", msg.clone());
+                    le = Some(snap.make_loki_event("info", "lightburn_connected", msg, None));
+                }
+                BridgeEvent::ClientDisconnected { peer, reason } => {
+                    snap.lightburn_client_active = false;
+                    snap.lightburn_client_peer = None;
+                    let msg = format!("LightBurn client disconnected ({peer}): {reason}");
+                    snap.push_event("info", msg.clone());
+                    le = Some(snap.make_loki_event("info", "lightburn_disconnected", msg, None));
+                }
+                BridgeEvent::CommandBlockedBySafetyMode {
+                    peer,
+                    payload_len,
+                    safety,
+                    first_unswizzled_byte,
+                } => {
+                    let msg = format!(
+                        "SAFETY BLOCKED {safety:?} command ({payload_len} B, op={:?}) from {peer}",
+                        first_unswizzled_byte.map(|b| format!("0x{b:02X}"))
+                    );
+                    snap.push_event("warn", msg.clone());
+                    le = Some(snap.make_loki_event("warn", "safety_blocked", msg, None));
+                }
+                BridgeEvent::JobStarted { job } => {
+                    let msg = format!(
+                        "LightBurn job streaming: '{}' ({} layers)",
+                        job.name,
+                        job.layers.len()
+                    );
+                    snap.active_job = Some(job.clone());
+                    snap.push_event("ok", msg.clone());
+                    le = Some(snap.make_loki_event(
+                        "info",
+                        "dpi_job_started",
+                        msg,
+                        Some(serde_json::json!({
+                            "job_id": job.id,
+                            "job_name": job.name,
+                            "layers": job.layers.len(),
+                        })),
+                    ));
+                }
+                BridgeEvent::JobUpdated { job } => {
+                    snap.active_job = Some(job);
+                }
+                BridgeEvent::JobFinished { job } => {
+                    let msg = format!(
+                        "Job '{}' {:?}: {:.2} m cut, {} segments, {} bytes",
+                        job.name,
+                        job.status,
+                        job.cut_distance_mm / 1000.0,
+                        job.cut_segment_count,
+                        job.bytes_transferred
+                    );
+                    snap.record_finished_job(job.clone());
+                    snap.push_event("ok", msg.clone());
+                    le = Some(snap.make_loki_event(
+                        "info",
+                        "dpi_job_finished",
+                        msg,
+                        Some(serde_json::json!({
+                            "job_id": job.id,
+                            "job_name": job.name,
+                            "status": job.status,
+                            "cut_distance_mm": job.cut_distance_mm,
+                            "travel_distance_mm": job.travel_distance_mm,
+                            "cut_segments": job.cut_segment_count,
+                            "bytes": job.bytes_transferred,
+                            "layers": job.layers,
+                        })),
+                    ));
+                }
+                _ => {}
+            }
+            (snap.clone(), le)
+        };
+
+        let _ = state.ws_tx.send(WsMessage::Snapshot(snap_clone));
+        if let Some(evt) = loki_evt {
+            info!(
+                event_type = %evt.event_type,
+                controller = %evt.controller,
+                bridge = %evt.bridge_target,
+                "{}",
+                evt.message
+            );
+            if state.pusher.has_loki_push() {
+                let pusher = state.pusher.clone();
+                tokio::spawn(async move {
+                    pusher.push_loki_event(&evt).await;
+                });
+            }
+        }
+    }
 }

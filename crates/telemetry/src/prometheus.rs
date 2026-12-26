@@ -14,9 +14,14 @@ pub struct LaserMetricSample {
     pub ruida_magic_hex: String,
     pub bridge_reachable: bool,
     pub laser_up: bool,
+    pub client_active: bool,
     pub polling_paused: bool,
     pub polls_total: u64,
     pub poll_errors_total: u64,
+    pub dpi_jobs_completed: u64,
+    pub dpi_jobs_aborted: u64,
+    pub dpi_bytes_total: u64,
+    pub dpi_cut_distance_m_total: f64,
     pub avg_rtt_ms: Option<f64>,
     pub max_rtt_ms: Option<f64>,
     pub controller: String,
@@ -76,6 +81,43 @@ pub fn render_prometheus_metrics(s: &LaserMetricSample) -> String {
         out,
         "lbb_bridge_up{{target=\"{target}\",version=\"{bver}\"}} {}",
         if s.bridge_reachable && s.laser_up { 1 } else { 0 }
+    );
+
+    let _ = writeln!(out, "# HELP lbb_bridge_client_active Whether a LightBurn Desktop client is currently connected to the TCP :5005 proxy/bridge (1=active, 0=idle).");
+    let _ = writeln!(out, "# TYPE lbb_bridge_client_active gauge");
+    let _ = writeln!(
+        out,
+        "lbb_bridge_client_active{{target=\"{target}\"}} {}",
+        if s.client_active { 1 } else { 0 }
+    );
+
+    let _ = writeln!(out, "# HELP lbb_dpi_jobs_total Total LightBurn .rd jobs observed by passive Deep Packet Inspection.");
+    let _ = writeln!(out, "# TYPE lbb_dpi_jobs_total counter");
+    let _ = writeln!(
+        out,
+        "lbb_dpi_jobs_total{{controller=\"{ctrl}\",status=\"completed\"}} {}",
+        s.dpi_jobs_completed
+    );
+    let _ = writeln!(
+        out,
+        "lbb_dpi_jobs_total{{controller=\"{ctrl}\",status=\"aborted\"}} {}",
+        s.dpi_jobs_aborted
+    );
+
+    let _ = writeln!(out, "# HELP lbb_dpi_job_bytes_total Total unswizzled .rd job bytes observed by passive DPI.");
+    let _ = writeln!(out, "# TYPE lbb_dpi_job_bytes_total counter");
+    let _ = writeln!(
+        out,
+        "lbb_dpi_job_bytes_total{{controller=\"{ctrl}\"}} {}",
+        s.dpi_bytes_total
+    );
+
+    let _ = writeln!(out, "# HELP lbb_dpi_cut_distance_meters_total Cumulative vector cut distance observed by passive DPI in meters.");
+    let _ = writeln!(out, "# TYPE lbb_dpi_cut_distance_meters_total counter");
+    let _ = writeln!(
+        out,
+        "lbb_dpi_cut_distance_meters_total{{controller=\"{ctrl}\"}} {:.3}",
+        s.dpi_cut_distance_m_total
     );
 
     let _ = writeln!(out, "# HELP lbb_bridge_polling_paused Whether read-only polling is currently paused (1=paused, 0=active).");
@@ -253,9 +295,14 @@ mod tests {
             ruida_magic_hex: "0x88".to_string(),
             bridge_reachable: true,
             laser_up: true,
+            client_active: false,
             polling_paused: false,
             polls_total: 42,
             poll_errors_total: 1,
+            dpi_jobs_completed: 3,
+            dpi_jobs_aborted: 0,
+            dpi_bytes_total: 128_000,
+            dpi_cut_distance_m_total: 14.5,
             avg_rtt_ms: Some(5.2),
             max_rtt_ms: Some(9.8),
             controller: "RDLC-V8.01.68".to_string(),
@@ -285,5 +332,6 @@ mod tests {
         assert!(text.contains("lbb_laser_tube_firing_seconds_total{controller=\"RDLC-V8.01.68\",tube=\"1\"} 3313434"));
         assert!(text.contains("lbb_laser_previous_job_duration_seconds{controller=\"RDLC-V8.01.68\"} 924.103"));
         assert!(text.contains("lbb_laser_axis_travel_meters_total{controller=\"RDLC-V8.01.68\",axis=\"x\"} 186731"));
+        assert!(text.contains("lbb_dpi_jobs_total{controller=\"RDLC-V8.01.68\",status=\"completed\"} 3"));
     }
 }
