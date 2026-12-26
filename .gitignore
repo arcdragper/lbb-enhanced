@@ -5,6 +5,7 @@
 # Frontend (Phase 3)
 /web/node_modules/
 /web/dist/
+*.tsbuildinfo
 
 # Local config / runtime data / captures
 *.db
