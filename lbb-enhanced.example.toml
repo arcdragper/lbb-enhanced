@@ -1,0 +1,19 @@
+# Example configuration for lbb-enhanced
+# Copy to lbb-enhanced.local.toml (gitignored) and customize for your shop.
+
+listen_addr = "0.0.0.0:5005"
+laser_ip = "10.0.3.3"
+laser_tx_port = 50200
+laser_rx_port = 40200
+local_udp_bind_ip = "0.0.0.0"
+
+# Ruida swizzle magic byte (0x88 = 136 for RDC644XG / RDC6442G / RDC6445G)
+ruida_magic = 136
+
+# Timeout waiting for a Ruida UDP ACK before closing the TCP session
+ack_timeout_secs = 6
+
+# Safety gate:
+# - "read-only" (DEFAULT): blocks all non-read-only commands (motion, writes, laser firing)
+# - "passthrough": full LightBurn Bridge transparent relay
+safety_mode = "read-only"

@@ -1,0 +1,12 @@
+[package]
+name = "lbb-sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Hardware-free mock Ruida UDP controller for safe testing and CI"
+
+[dependencies]
+anyhow = { workspace = true }
+ruida-proto = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }

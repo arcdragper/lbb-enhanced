@@ -1,0 +1,10 @@
+[package]
+name = "ruida-proto"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Clean-room Ruida DSP swizzle codec, UDP framing, command safety classifier, and read-only telemetry parser"
+
+[dependencies]
+serde = { workspace = true }
+thiserror = { workspace = true }

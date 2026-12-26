@@ -1,0 +1,23 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+
+# Frontend (Phase 3)
+/web/node_modules/
+/web/dist/
+
+# Local config / runtime data / captures
+*.db
+*.db-shm
+*.db-wal
+*.pcap
+*.pcapng
+*.img
+*.img.xz
+lbb-enhanced.local.toml
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

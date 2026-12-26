@@ -1,0 +1,23 @@
+[package]
+name = "web-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Embedded HTTP/WebSocket API and rich web dashboard server for lbb-enhanced"
+
+[dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+bridge-core = { workspace = true }
+chrono = { workspace = true }
+futures-util = { workspace = true }
+lbb-proto = { workspace = true }
+mime_guess = { workspace = true }
+ruida-proto = { workspace = true }
+rust-embed = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+telemetry = { workspace = true }
+tokio = { workspace = true }
+tower-http = { workspace = true }
+tracing = { workspace = true }

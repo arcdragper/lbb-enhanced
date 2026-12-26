@@ -1,0 +1,159 @@
+{
+  "uid": "lbb-enhanced-laser",
+  "title": "Laser Cutter Telemetry (lbb-enhanced)",
+  "tags": ["laser", "ruida", "lbb-enhanced", "homelab"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "time": { "from": "now-6h", "to": "now" },
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Bridge Reachable",
+      "gridPos": { "h": 4, "w": 3, "x": 0, "y": 0 },
+      "targets": [{ "expr": "lbb_bridge_reachable", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "OFFLINE", "color": "red" }, "1": { "text": "ONLINE", "color": "green" } } }
+          ]
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "stat",
+      "title": "Laser Power",
+      "gridPos": { "h": 4, "w": 3, "x": 3, "y": 0 },
+      "targets": [{ "expr": "lbb_laser_up", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "POWERED OFF", "color": "dark-yellow" }, "1": { "text": "ON", "color": "green" } } }
+          ]
+        }
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "Laser State",
+      "gridPos": { "h": 4, "w": 3, "x": 6, "y": 0 },
+      "targets": [{ "expr": "lbb_laser_running + (lbb_laser_paused * 2)", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "mappings": [
+            { "type": "value", "options": { "0": { "text": "IDLE", "color": "green" }, "1": { "text": "RUNNING", "color": "orange" }, "2": { "text": "PAUSED", "color": "yellow" }, "3": { "text": "PAUSED", "color": "yellow" } } }
+          ]
+        }
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Tube 1 Firing Hours",
+      "gridPos": { "h": 4, "w": 4, "x": 9, "y": 0 },
+      "targets": [{ "expr": "lbb_laser_tube_firing_seconds_total{tube=\"1\"} / 3600", "refId": "A" }],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "h",
+          "decimals": 1,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "yellow", "value": 1500 },
+              { "color": "red", "value": 1800 }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Lifetime Jobs",
+      "gridPos": { "h": 4, "w": 3, "x": 13, "y": 0 },
+      "targets": [{ "expr": "lbb_laser_work_count_total", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "short", "decimals": 0 } }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Previous Job Duration",
+      "gridPos": { "h": 4, "w": 4, "x": 16, "y": 0 },
+      "targets": [{ "expr": "lbb_laser_previous_job_duration_seconds", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "s", "decimals": 1 } }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Controller Flash Free",
+      "gridPos": { "h": 4, "w": 4, "x": 20, "y": 0 },
+      "targets": [{ "expr": "lbb_laser_flash_free_bytes", "refId": "A" }],
+      "fieldConfig": { "defaults": { "unit": "bytes", "decimals": 1 } }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Bridge -> Ruida Query Latency (ms)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 4 },
+      "targets": [
+        { "expr": "lbb_bridge_query_rtt_seconds{stat=\"avg\"} * 1000", "legendFormat": "avg ({{target}})", "refId": "A" },
+        { "expr": "lbb_bridge_query_rtt_seconds{stat=\"max\"} * 1000", "legendFormat": "max ({{target}})", "refId": "B" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "ms" } }
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Tube Firing Activity (seconds per 5m)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 4 },
+      "targets": [
+        { "expr": "increase(lbb_laser_tube_firing_seconds_total{tube=\"1\"}[5m])", "legendFormat": "Tube 1 Firing (s / 5m)", "refId": "A" },
+        { "expr": "increase(lbb_laser_work_seconds_total[5m])", "legendFormat": "Work Time (s / 5m)", "refId": "B" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Laser Head Position (mm)",
+      "gridPos": { "h": 7, "w": 12, "x": 0, "y": 12 },
+      "targets": [
+        { "expr": "lbb_laser_head_position_millimeters{axis=\"x\"}", "legendFormat": "X (mm)", "refId": "A" },
+        { "expr": "lbb_laser_head_position_millimeters{axis=\"y\"}", "legendFormat": "Y (mm)", "refId": "B" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "lengthmm" } }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Mechanical Axis Odometers (km)",
+      "gridPos": { "h": 7, "w": 12, "x": 12, "y": 12 },
+      "targets": [
+        { "expr": "lbb_laser_axis_travel_meters_total{axis=\"x\"} / 1000", "legendFormat": "X Total Travel (km)", "refId": "A" },
+        { "expr": "lbb_laser_axis_travel_meters_total{axis=\"y\"} / 1000", "legendFormat": "Y Total Travel (km)", "refId": "B" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "lengthkm", "decimals": 2 } }
+    },
+    {
+      "id": 11,
+      "type": "logs",
+      "title": "Laser Events & State Changes (Loki)",
+      "datasource": { "type": "loki", "uid": "loki" },
+      "gridPos": { "h": 8, "w": 24, "x": 0, "y": 19 },
+      "targets": [
+        { "expr": "{app=\"lbb-enhanced\"}", "refId": "A" }
+      ],
+      "options": {
+        "showTime": true,
+        "prettifyLogMessage": true,
+        "enableLogDetails": true,
+        "sortOrder": "Descending"
+      }
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+target/
+web/node_modules/
+web/dist/
+.git/
+*.pcap
+*.pcapng
+*.img
+*.img.xz
+*.db
+lbb-enhanced.local.toml

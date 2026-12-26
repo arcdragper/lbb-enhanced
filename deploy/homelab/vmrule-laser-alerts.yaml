@@ -1,0 +1,39 @@
+# VictoriaMetrics alerting rules for lbb-enhanced -> routes to homelab Alertmanager Discord #alerts
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMRule
+metadata:
+  name: lbb-enhanced-alerts
+  namespace: monitoring
+spec:
+  groups:
+    - name: homelab.laser
+      rules:
+        - alert: LaserBridgeUnreachable
+          expr: lbb_bridge_reachable == 0 and lbb_bridge_polling_paused == 0
+          for: 10m
+          labels:
+            severity: warning
+            namespace: monitoring
+          annotations:
+            summary: "LightBurn Bridge unreachable ({{ $labels.target }})"
+            description: "lbb-enhanced has been unable to reach TCP :5005 on {{ $labels.target }} for 10+ minutes. Check Raspberry Pi power / Wi-Fi."
+
+        - alert: LaserFlashSpaceLow
+          expr: (lbb_laser_flash_free_bytes / lbb_laser_flash_total_bytes) * 100 < 15
+          for: 15m
+          labels:
+            severity: warning
+            namespace: monitoring
+          annotations:
+            summary: "Ruida controller flash storage below 15% free ({{ $labels.controller }})"
+            description: "Only {{ printf \"%.1f\" $value }}% free flash remaining on {{ $labels.controller }}. Clear old stored jobs from the controller."
+
+        - alert: LaserTubeHoursHigh
+          expr: (lbb_laser_tube_firing_seconds_total{tube="1"} / 3600) > 1800
+          for: 1h
+          labels:
+            severity: info
+            namespace: monitoring
+          annotations:
+            summary: "Laser Tube 1 exceeded 1,800 firing hours ({{ $labels.controller }})"
+            description: "Tube 1 is at {{ printf \"%.1f\" $value }} firing hours — consider checking beam power / ordering a spare tube."

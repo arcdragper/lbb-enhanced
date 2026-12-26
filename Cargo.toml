@@ -1,0 +1,43 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ruida-proto",
+    "crates/lbb-proto",
+    "crates/bridge-core",
+    "crates/telemetry",
+    "crates/web-server",
+    "crates/lbb-sim",
+    "apps/lbb-enhanced",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+anyhow = "1.0"
+axum = { version = "0.7", features = ["ws"] }
+bytes = "1.7"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+futures-util = "0.3"
+mime_guess = "2.0"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rust-embed = "8.5"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.41", features = ["full"] }
+toml = "0.8"
+tower-http = { version = "0.6", features = ["cors", "trace"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+
+# Internal workspace crates
+ruida-proto = { path = "crates/ruida-proto" }
+lbb-proto = { path = "crates/lbb-proto" }
+bridge-core = { path = "crates/bridge-core" }
+telemetry = { path = "crates/telemetry" }
+web-server = { path = "crates/web-server" }
+lbb-sim = { path = "crates/lbb-sim" }

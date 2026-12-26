@@ -1,0 +1,19 @@
+[package]
+name = "bridge-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform async LightBurn Bridge relay engine, safety gates, and read-only client"
+
+[dependencies]
+anyhow = { workspace = true }
+bytes = { workspace = true }
+lbb-proto = { workspace = true }
+ruida-proto = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+lbb-sim = { workspace = true }

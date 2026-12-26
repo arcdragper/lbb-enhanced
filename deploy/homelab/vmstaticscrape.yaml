@@ -1,0 +1,19 @@
+# Drop into arcdragper/homelab -> homelab-k8s/monitoring/rules/ (or a dedicated app dir)
+# so VMAgent automatically scrapes lbb-enhanced running anywhere on your LAN.
+apiVersion: operator.victoriametrics.com/v1beta1
+kind: VMStaticScrape
+metadata:
+  name: lbb-enhanced
+  namespace: monitoring
+spec:
+  jobName: lbb-enhanced
+  targetEndpoints:
+    - targets:
+        # Replace with the LAN IP:port where `lbb-enhanced ui --web-addr 0.0.0.0:8080` runs
+        - "192.168.5.153:8080"
+      path: /metrics
+      interval: 15s
+      scrapeTimeout: 5s
+      labels:
+        app: lbb-enhanced
+        shop_device: ruida-laser
