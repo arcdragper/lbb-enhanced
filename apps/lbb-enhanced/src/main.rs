@@ -12,7 +12,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use bridge_core::client::hex_bytes;
-use bridge_core::{BridgeConfig, BridgeServer, ReadOnlyBridgeClient, SafetyMode};
+use bridge_core::{
+    BridgeConfig, BridgeServer, DirectRuidaClient, ReadOnlyBridgeClient, SafetyMode,
+};
 use clap::{Parser, Subcommand, ValueEnum};
 use lbb_proto::{BridgeFrame, DEFAULT_BRIDGE_PORT, DEFAULT_LASER_RX_PORT, DEFAULT_LASER_TX_PORT};
 use lbb_sim::{MockRuidaController, SimState};
@@ -20,7 +22,7 @@ use ruida_proto::{ReadOnlyPacket, ReadOnlyRegister, SwizzleCodec, DEFAULT_MAGIC}
 use tokio::sync::watch;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
-use web_server::{run_web_server, WebServerConfig};
+use web_server::{run_web_server, TelemetryBackend, WebServerConfig};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -74,14 +76,28 @@ enum Commands {
         json: bool,
     },
 
-    /// Strictly read-only Ruida controller telemetry query via a bridge (0xDA 0x00 reads only).
+    /// Strictly read-only Ruida controller telemetry query (0xDA 0x00 reads only),
+    /// either via an upstream TCP :5005 bridge or directly over wired Ethernet UDP (`--direct`).
     InspectLaser {
-        /// Bridge IPv4 address (e.g. 192.168.5.153).
+        /// Bridge IPv4 address (e.g. 192.168.5.153) or Ruida IPv4 address when `--direct` is set.
         #[arg(long)]
         host: IpAddr,
-        /// Bridge TCP relay port.
+        /// Bridge TCP relay port (ignored when `--direct` is set).
         #[arg(long, default_value_t = DEFAULT_BRIDGE_PORT)]
         port: u16,
+        /// Talk directly to the Ruida controller over wired Ethernet UDP (:50200 / :40200)
+        /// instead of going through an upstream LightBurn Bridge.
+        #[arg(long)]
+        direct: bool,
+        /// Ruida UDP destination port when `--direct` is set (default: 50200).
+        #[arg(long, default_value_t = DEFAULT_LASER_TX_PORT)]
+        tx_port: u16,
+        /// Local UDP listen port for Ruida replies when `--direct` is set (default: 40200).
+        #[arg(long, default_value_t = DEFAULT_LASER_RX_PORT)]
+        rx_port: u16,
+        /// Local IP to bind the UDP reply socket on when `--direct` is set (default: 0.0.0.0).
+        #[arg(long, default_value_t = IpAddr::V4(Ipv4Addr::UNSPECIFIED))]
+        local_bind_ip: IpAddr,
         /// Ruida swizzle magic byte in hex (default: 0x88 for RDC644XG).
         #[arg(long, default_value = "0x88", value_parser = parse_hex_u8)]
         magic: u8,
@@ -115,12 +131,29 @@ enum Commands {
         magic: u8,
     },
 
-    /// Launch the embedded rich Web UI (strictly READ-ONLY monitoring of a LightBurn Bridge).
+    /// Launch the embedded rich Web UI, Prometheus `/metrics`, and optional LightBurn Bridge/Proxy.
+    ///
+    /// Supports two backends:
+    /// - Direct wired Ethernet (`--laser-ip` / `LBB_LASER_IP`): talks directly to the Ruida over UDP
+    ///   (`:50200` / `:40200`) and runs the native Rust LightBurn Bridge on `--proxy-listen` (no Pi needed!).
+    /// - Upstream Pi Bridge (`--host` / `LBB_BRIDGE_HOST`): monitors/proxies an existing TCP `:5005` bridge.
     Ui {
-        /// Bridge IPv4 address to monitor read-only (e.g. 192.168.5.153).
+        /// Direct wired Ruida controller IPv4 address (e.g. 192.168.6.154). Enables native zero-Pi bridge mode!
+        #[arg(long, env = "LBB_LASER_IP")]
+        laser_ip: Option<IpAddr>,
+        /// Ruida UDP destination port in direct mode (default: 50200).
+        #[arg(long, env = "LBB_LASER_TX_PORT", default_value_t = DEFAULT_LASER_TX_PORT)]
+        laser_tx_port: u16,
+        /// Local UDP port for Ruida replies in direct mode (default: 40200).
+        #[arg(long, env = "LBB_LASER_RX_PORT", default_value_t = DEFAULT_LASER_RX_PORT)]
+        laser_rx_port: u16,
+        /// Local IP to bind the UDP reply socket in direct mode (default: 0.0.0.0).
+        #[arg(long, env = "LBB_LOCAL_UDP_BIND_IP", default_value_t = IpAddr::V4(Ipv4Addr::UNSPECIFIED))]
+        local_udp_bind_ip: IpAddr,
+        /// Upstream LightBurn Bridge IPv4 address (e.g. 192.168.5.153) when not using `--laser-ip`.
         #[arg(long, env = "LBB_BRIDGE_HOST")]
-        host: IpAddr,
-        /// Bridge TCP relay port.
+        host: Option<IpAddr>,
+        /// Upstream Bridge TCP relay port.
         #[arg(long, env = "LBB_BRIDGE_PORT", default_value_t = DEFAULT_BRIDGE_PORT)]
         port: u16,
         /// Local HTTP address for the embedded Web UI (e.g. 127.0.0.1:8080 or 0.0.0.0:8080).
@@ -144,10 +177,10 @@ enum Commands {
         /// Optional VictoriaMetrics Prometheus import URL (e.g. http://.../api/v1/import/prometheus).
         #[arg(long, env = "LBB_VM_PUSH_URL")]
         vm_push_url: Option<String>,
-        /// Optional TCP address (e.g. 0.0.0.0:5005) to run transparent LightBurn Bridge proxy + passive .rd job DPI.
+        /// Optional TCP address (e.g. 0.0.0.0:5005) to accept LightBurn Desktop connections + passive .rd DPI.
         #[arg(long, env = "LBB_PROXY_LISTEN")]
         proxy_listen: Option<SocketAddr>,
-        /// Safety mode for the optional TCP proxy (`read-only` default, or `passthrough` for live LightBurn jobs).
+        /// Safety mode for the TCP `:5005` bridge/proxy (`read-only` default, or `passthrough` for live LightBurn jobs).
         #[arg(long, env = "LBB_PROXY_MODE", value_enum, default_value_t = CliSafetyMode::ReadOnly)]
         proxy_mode: CliSafetyMode,
     },
@@ -218,6 +251,10 @@ async fn main() -> Result<()> {
         Commands::InspectLaser {
             host,
             port,
+            direct,
+            tx_port,
+            rx_port,
+            local_bind_ip,
             magic,
             minimal,
             dry_run,
@@ -233,34 +270,63 @@ async fn main() -> Result<()> {
             };
 
             if dry_run {
+                let target_desc = if direct {
+                    format!("{host}:{tx_port} (direct UDP, reply :{rx_port})")
+                } else {
+                    format!("{host}:{port} (upstream bridge TCP)")
+                };
                 println!(
-                    "DRY RUN — no packets sent. Target: {host}:{port}, magic: 0x{magic:02X} (expected ACK byte: 0x{:02X})",
+                    "DRY RUN — no packets sent. Target: {target_desc}, magic: 0x{magic:02X} (expected ACK byte: 0x{:02X})",
                     codec.ack_wire_byte()
                 );
                 for &reg in regs {
                     let pkt = ReadOnlyPacket::read_register(&codec, reg);
-                    let tcp_frame = BridgeFrame::laser(pkt.udp_wire_bytes().to_vec())?.encode()?;
-                    println!(
-                        "  {:22} [0x{:04X}]  plain=[{}]  udp=[{}]  tcp=[{}]",
-                        reg.label(),
-                        reg.address(),
-                        hex_bytes(pkt.unswizzled()),
-                        hex_bytes(pkt.udp_wire_bytes()),
-                        hex_bytes(&tcp_frame),
-                    );
+                    if direct {
+                        println!(
+                            "  {:22} [0x{:04X}]  plain=[{}]  udp=[{}]",
+                            reg.label(),
+                            reg.address(),
+                            hex_bytes(pkt.unswizzled()),
+                            hex_bytes(pkt.udp_wire_bytes()),
+                        );
+                    } else {
+                        let tcp_frame =
+                            BridgeFrame::laser(pkt.udp_wire_bytes().to_vec())?.encode()?;
+                        println!(
+                            "  {:22} [0x{:04X}]  plain=[{}]  udp=[{}]  tcp=[{}]",
+                            reg.label(),
+                            reg.address(),
+                            hex_bytes(pkt.unswizzled()),
+                            hex_bytes(pkt.udp_wire_bytes()),
+                            hex_bytes(&tcp_frame),
+                        );
+                    }
                 }
                 return Ok(());
             }
 
-            let target = SocketAddr::new(host, port);
-            let client = ReadOnlyBridgeClient::new(target, Duration::from_secs(timeout_secs));
-            let outcomes = client.query_registers(&codec, regs).await?;
+            let timeout = Duration::from_secs(timeout_secs);
+            let (target_label, outcomes) = if direct {
+                let client =
+                    DirectRuidaClient::new(host, tx_port, rx_port, local_bind_ip, timeout);
+                (
+                    format!("{host}:{tx_port} (direct UDP)"),
+                    client.query_registers(&codec, regs).await?,
+                )
+            } else {
+                let target = SocketAddr::new(host, port);
+                let client = ReadOnlyBridgeClient::new(target, timeout);
+                (
+                    target.to_string(),
+                    client.query_registers(&codec, regs).await?,
+                )
+            };
 
             if json {
                 println!("{}", serde_json::to_string_pretty(&outcomes)?);
             } else {
                 println!(
-                    "Read-Only Laser Inspection via {target} (magic=0x{magic:02X}, expected ACK=0x{:02X}):",
+                    "Read-Only Laser Inspection via {target_label} (magic=0x{magic:02X}, expected ACK=0x{:02X}):",
                     codec.ack_wire_byte()
                 );
                 for o in &outcomes {
@@ -305,6 +371,10 @@ async fn main() -> Result<()> {
         }
 
         Commands::Ui {
+            laser_ip,
+            laser_tx_port,
+            laser_rx_port,
+            local_udp_bind_ip,
             host,
             port,
             web_addr,
@@ -317,9 +387,27 @@ async fn main() -> Result<()> {
             proxy_listen,
             proxy_mode,
         } => {
+            let backend = if let Some(ip) = laser_ip {
+                TelemetryBackend::DirectRuida {
+                    laser_ip: ip,
+                    tx_port: laser_tx_port,
+                    rx_port: laser_rx_port,
+                    local_udp_bind_ip,
+                }
+            } else if let Some(bridge_host) = host {
+                TelemetryBackend::UpstreamBridge {
+                    target: SocketAddr::new(bridge_host, port),
+                }
+            } else {
+                anyhow::bail!(
+                    "must provide either --laser-ip / LBB_LASER_IP (direct wired Ethernet) \
+                     or --host / LBB_BRIDGE_HOST (upstream LightBurn Bridge)"
+                );
+            };
+
             let cfg = WebServerConfig {
                 web_listen_addr: web_addr,
-                bridge_target: SocketAddr::new(host, port),
+                backend,
                 ruida_magic: magic,
                 poll_interval_ms: interval_ms.clamp(300, 60_000),
                 offline_interval_ms: offline_interval_ms.clamp(2000, 300_000),

@@ -182,22 +182,34 @@ pub struct MachineStatusBits {
 
 impl MachineStatusBits {
     pub fn from_raw(raw: u64) -> Self {
-        // Observed on live Ruida RDLC-V8.01.68 (RDC6442G):
-        // - 0x00000000: idle / ready (no active flags)
-        // - bit 0 (0x01): running / processing
+        // Verified live on Ruida RDLC-V8.01.68 (RDC6442G):
+        // - 0x00000000: idle / ready (fresh power-on)
+        // - 0x00010600: idle / ready (job done: bit 9 = 0x0200 set, low byte = 0x00)
+        // - 0x00010401: running / active job (bit 0 = 0x01 set)
+        // - 0x00010405: running / finishing return (bit 0 = 0x01 + bit 2 = 0x04 set)
         // - bit 1 (0x02): paused / hold
         // - bit 4 (0x10): moving (IsMove)
-        // Note: Some emulators (e.g. MeerK40t) report 0x16 (22)=idle, 0x15 (21)=busy, 0x17 (23)=hold.
+        // Also supports MeerK40t emulator conventions (21=busy, 22=idle, 23=hold).
         let low = (raw & 0xFF) as u8;
         let (state_hint, is_moving, is_paused, job_running) = match raw {
             0 => ("idle/ready (0x00)".to_string(), false, false, false),
             22 => ("idle/ready (emu 22 / 0x16)".to_string(), false, false, false),
             21 => ("running/busy (21 / 0x15)".to_string(), true, false, true),
             23 => ("paused/hold (23 / 0x17)".to_string(), false, true, true),
+            _ if low == 0 => {
+                let job_done = (raw & 0x0200) != 0;
+                let hint = if job_done {
+                    format!("idle/ready · job done (0x{raw:08X})")
+                } else {
+                    format!("idle/ready (0x{raw:08X})")
+                };
+                (hint, false, false, false)
+            }
             _ => {
                 let job_running = (raw & 0x01) != 0;
                 let is_paused = (raw & 0x02) != 0;
-                let is_moving = (raw & 0x10) != 0;
+                let is_finishing = (raw & 0x04) != 0;
+                let is_moving = (raw & 0x10) != 0 || is_finishing;
                 let mut flags = Vec::new();
                 if job_running {
                     flags.push("running");
@@ -205,7 +217,9 @@ impl MachineStatusBits {
                 if is_paused {
                     flags.push("paused");
                 }
-                if is_moving {
+                if is_finishing {
+                    flags.push("finishing");
+                } else if is_moving {
                     flags.push("moving");
                 }
                 let hint = if flags.is_empty() {
@@ -359,5 +373,28 @@ mod tests {
         let (addr, val) = parse_da01_reply(&ver).unwrap();
         assert_eq!(addr, 0x02FF);
         assert_eq!(val, RegisterValue::Text("RDC6442G".to_string()));
+    }
+
+    #[test]
+    fn rdlc_v8_machine_status_bits_decode_accurately() {
+        // Real RDLC-V8.01.68 post-job idle status (0x00010600)
+        let idle_done = MachineStatusBits::from_raw(0x0001_0600);
+        assert!(!idle_done.job_running);
+        assert!(!idle_done.is_paused);
+        assert!(!idle_done.is_moving);
+        assert!(idle_done.state_hint.contains("idle/ready · job done"));
+
+        // Real RDLC-V8.01.68 running status (0x00010401)
+        let running = MachineStatusBits::from_raw(0x0001_0401);
+        assert!(running.job_running);
+        assert!(!running.is_paused);
+        assert!(running.state_hint.contains("running"));
+
+        // Real RDLC-V8.01.68 finishing status (0x00010405: bit 0 + bit 2)
+        let finishing = MachineStatusBits::from_raw(0x0001_0405);
+        assert!(finishing.job_running);
+        assert!(!finishing.is_paused);
+        assert!(finishing.is_moving);
+        assert!(finishing.state_hint.contains("finishing"));
     }
 }

@@ -16,6 +16,7 @@ use telemetry::{render_prometheus_metrics, PROMETHEUS_CONTENT_TYPE};
 use tower_http::cors::CorsLayer;
 
 use crate::state::{AppState, ConnectionStatus, TelemetrySnapshot, WsMessage};
+use crate::TelemetryBackend;
 
 #[derive(Embed)]
 #[folder = "../../web/dist"]
@@ -80,30 +81,45 @@ async fn api_jobs(State(state): State<Arc<AppState>>) -> Json<serde_json::Value>
 }
 
 async fn api_probe(State(state): State<Arc<AppState>>) -> Response {
-    let client = ReadOnlyBridgeClient::new(state.bridge_target, state.io_timeout);
-    match client.probe().await {
-        Ok(report) => {
-            let snap_clone = {
-                let mut snap = state.snapshot.write().await;
-                snap.bridge_version = Some(report.version.to_string());
-                snap.last_probe = Some(report.clone());
-                snap.push_event(
-                    "ok",
-                    format!(
-                        "Manual 'P' bridge probe OK: v{} ({:.2} ms)",
-                        report.version, report.rtt_ms
-                    ),
-                );
-                snap.clone()
+    match &state.backend {
+        TelemetryBackend::UpstreamBridge { target } => {
+            let client = ReadOnlyBridgeClient::new(*target, state.io_timeout);
+            match client.probe().await {
+                Ok(report) => {
+                    let snap_clone = {
+                        let mut snap = state.snapshot.write().await;
+                        snap.bridge_version = Some(report.version.to_string());
+                        snap.bridge_reachable = true;
+                        snap.last_probe = Some(report.clone());
+                        snap.push_event(
+                            "ok",
+                            format!(
+                                "Manual 'P' bridge probe OK: v{} ({:.2} ms)",
+                                report.version, report.rtt_ms
+                            ),
+                        );
+                        snap.clone()
+                    };
+                    let _ = state.ws_tx.send(WsMessage::Snapshot(snap_clone));
+                    Json(report).into_response()
+                }
+                Err(e) => (
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({ "error": e.to_string() })),
+                )
+                    .into_response(),
+            }
+        }
+        TelemetryBackend::DirectRuida {
+            laser_ip, tx_port, ..
+        } => {
+            let report = bridge_core::BridgeProbeReport {
+                target: std::net::SocketAddr::new(*laser_ip, *tx_port),
+                version: lbb_proto::BridgeVersion::V1_0,
+                rtt_ms: 0.0,
             };
-            let _ = state.ws_tx.send(WsMessage::Snapshot(snap_clone));
             Json(report).into_response()
         }
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(serde_json::json!({ "error": e.to_string() })),
-        )
-            .into_response(),
     }
 }
 

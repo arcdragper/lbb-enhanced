@@ -146,7 +146,19 @@ export default function App() {
     snapshot?.recent_jobs[0] ??
     null;
 
-  const isPassthrough = snapshot?.safety_mode === 'proxy-passthrough';
+  const safetyMode = snapshot?.safety_mode ?? 'read-only';
+  const isPassthrough =
+    safetyMode === 'proxy-passthrough' || safetyMode === 'direct-passthrough';
+  const safetyBadgeLabel =
+    safetyMode === 'direct-passthrough'
+      ? 'DIRECT BRIDGE · PASSTHROUGH'
+      : safetyMode === 'direct-read-only'
+        ? 'DIRECT UDP · READ-ONLY'
+        : safetyMode === 'proxy-passthrough'
+          ? 'PROXY PASSTHROUGH'
+          : 'READ-ONLY SAFE';
+  const isDirectMode =
+    safetyMode === 'direct-passthrough' || safetyMode === 'direct-read-only';
 
   return (
     <div className="min-h-screen bg-[#090c10] text-slate-100">
@@ -168,7 +180,7 @@ export default function App() {
                   }`}
                 >
                   <ShieldCheck className="h-3.5 w-3.5" />
-                  {isPassthrough ? 'PROXY PASSTHROUGH' : 'READ-ONLY SAFE'}
+                  {safetyBadgeLabel}
                 </span>
                 {snapshot?.lightburn_client_active && (
                   <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 font-mono-tabular text-[11px] font-semibold text-amber-200 animate-pulse">
@@ -178,7 +190,8 @@ export default function App() {
                 )}
               </div>
               <p className="font-mono-tabular text-xs text-slate-400">
-                Bridge {snapshot?.bridge_target ?? '…'}
+                {isDirectMode ? 'Ruida ' : 'Bridge '}
+                {snapshot?.bridge_target ?? '…'}
                 {snapshot?.bridge_version ? ` (v${snapshot.bridge_version})` : ''} ·{' '}
                 {laser?.mainboard_version ?? 'Waiting for Ruida…'}
                 {laser?.card_id_hex ? ` [${laser.card_id_hex}]` : ''}

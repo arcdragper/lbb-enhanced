@@ -1,7 +1,6 @@
 //! Shared telemetry state, rolling ring buffers, and WebSocket message schemas.
 
 use std::collections::VecDeque;
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,13 +11,15 @@ use serde::{Deserialize, Serialize};
 use telemetry::{LaserMetricSample, LokiEvent, TelemetryPusher};
 use tokio::sync::{broadcast, Notify, RwLock};
 
+use crate::TelemetryBackend;
+
 pub const MAX_RTT_SAMPLES: usize = 120;
 pub const MAX_TRAIL_POINTS: usize = 80;
 pub const MAX_EVENTS: usize = 80;
 pub const MAX_RECENT_JOBS: usize = 20;
 
 pub struct AppState {
-    pub bridge_target: SocketAddr,
+    pub backend: TelemetryBackend,
     pub ruida_magic: u8,
     pub io_timeout: Duration,
     pub offline_interval: Duration,
@@ -154,14 +155,14 @@ pub struct TelemetrySnapshot {
 
 impl TelemetrySnapshot {
     pub fn new(
-        bridge_target: SocketAddr,
+        bridge_target: String,
         ruida_magic: u8,
         poll_interval_ms: u64,
         start_paused: bool,
     ) -> Self {
         let mut s = Self {
             safety_mode: "read-only".to_string(),
-            bridge_target: bridge_target.to_string(),
+            bridge_target: bridge_target.clone(),
             proxy_listen: None,
             lightburn_client_active: false,
             lightburn_client_peer: None,
@@ -228,11 +229,20 @@ impl TelemetrySnapshot {
         });
     }
 
-    pub fn apply_outcomes(&mut self, outcomes: &[QueryOutcome]) -> Vec<LokiEvent> {
+    /// Apply register query outcomes. Returns `(emitted_events, job_just_finished)` so
+    /// the poller can immediately schedule a full 18-register refresh right after a job ends.
+    pub fn apply_outcomes(&mut self, outcomes: &[QueryOutcome]) -> (Vec<LokiEvent>, bool) {
         let now = Utc::now();
         let prev_status_raw = self.laser.machine_status.as_ref().map(|m| m.raw);
+        let prev_running = self
+            .laser
+            .machine_status
+            .as_ref()
+            .map(|m| m.job_running)
+            .unwrap_or(false);
         let prev_work_count = self.laser.total_work_count;
         let mut emitted = Vec::new();
+        let mut job_just_finished = false;
 
         let mut rtt_sum = 0.0;
         let mut rtt_max = 0.0f64;
@@ -271,6 +281,9 @@ impl TelemetrySnapshot {
                                     })),
                                 ));
                             }
+                        }
+                        if prev_running && !ms.job_running {
+                            job_just_finished = true;
                         }
                         self.laser.machine_status = Some(ms.clone());
                     }
@@ -403,7 +416,7 @@ impl TelemetrySnapshot {
         } else {
             ConnectionStatus::Connected
         };
-        emitted
+        (emitted, job_just_finished)
     }
 
     pub fn make_loki_event(
